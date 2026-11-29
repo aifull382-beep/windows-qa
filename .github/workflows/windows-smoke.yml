@@ -1,0 +1,53 @@
+name: Windows desktop preflight
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  desktop:
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - name: Verify desktop capture and keyboard input
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory evidence | Out-Null
+          Start-Transcript evidence/result.txt
+          try {
+            Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+            $p = Start-Process notepad.exe -PassThru
+            try {
+              $shell = New-Object -ComObject WScript.Shell
+              $ready = $false
+              for ($i=0; $i -lt 20; $i++) {
+                if ($shell.AppActivate($p.Id)) { $ready = $true; break }
+                Start-Sleep -Milliseconds 500
+              }
+              if (!$ready) { throw 'Could not activate desktop window' }
+              $dest = Join-Path (Get-Location).Path 'evidence\keyboard.txt'
+              $marker = 'Arena Windows keyboard preflight 82317'
+              $shell.SendKeys($marker)
+              Start-Sleep -Milliseconds 500
+              $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+              $bmp = New-Object Drawing.Bitmap $b.Width,$b.Height
+              $g = [Drawing.Graphics]::FromImage($bmp)
+              try {
+                $g.CopyFromScreen($b.Location,[Drawing.Point]::Empty,$b.Size)
+                $bmp.Save((Join-Path (Get-Location).Path 'evidence\desktop.png'))
+              } finally { $g.Dispose(); $bmp.Dispose() }
+              $shell.SendKeys('^s')
+              Start-Sleep -Seconds 1
+              $shell.SendKeys($dest)
+              $shell.SendKeys('{ENTER}')
+              for ($i=0; $i -lt 15 -and !(Test-Path $dest); $i++) { Start-Sleep -Milliseconds 500 }
+              if (!(Test-Path $dest) -or (Get-Content $dest -Raw).Trim() -ne $marker) { throw 'Keyboard round-trip not verified' }
+              Write-Output 'PASS: Notepad focus, screen capture and keyboard round-trip; no game tested.'
+            } finally { Stop-Process -Id $p.Id -ErrorAction SilentlyContinue }
+          } finally { Stop-Transcript }
+      - name: Upload small preflight evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-desktop-preflight
+          path: evidence/
+          retention-days: 1
